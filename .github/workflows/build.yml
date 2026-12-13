@@ -1,0 +1,92 @@
+name: Build Zed LaTeX
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: zed-latex-intel
+  cancel-in-progress: false
+jobs:
+  intel:
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_BUILD_JOBS: '4'
+      CARGO_NET_RETRY: '5'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_HTTP_TIMEOUT: '120'
+      CARGO_PROFILE_RELEASE_FAST_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_FAST_LTO: 'off'
+      CARGO_PROFILE_RELEASE_FAST_OPT_LEVEL: '1'
+      CARGO_PROFILE_RELEASE_FAST_STRIP: debuginfo
+      ZED_COMMIT_SHA: 53049128656d3c46bf910399794d78b2ae83c10e
+      ZED_UPDATE_EXPLANATION: This unofficial build is updated manually from source.
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+      CXXFLAGS: -stdlib=libc++
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Prepare pinned source and Rust
+        run: |
+          set -eu
+          test "$(uname -m)" = x86_64
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          cmake --version
+          df -h .
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc -Vv
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
+          curl -fsSL --retry 5 "https://codeload.github.com/zed-industries/zed/tar.gz/$ZED_COMMIT_SHA" -o zed.tar.gz
+          echo "96b51a33de74f9bba1e4eaf78f33d71edcfdd2cc49394be077506078d02d36a9  zed.tar.gz" | shasum -a 256 -c -
+          mkdir src
+          tar xzf zed.tar.gz --strip-components 1 -C src
+          git apply --directory=src --check zed-latex.patch
+          git apply --directory=src zed-latex.patch
+      - name: Restore previous compilation
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            target
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: intel-v1-${{ env.ZED_COMMIT_SHA }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            intel-v1-${{ env.ZED_COMMIT_SHA }}-
+      - name: Compile editor and CLI
+        id: compile
+        working-directory: src
+        run: |
+          set -euo pipefail
+          ulimit -n 16384 || true
+          cargo metadata --locked --format-version 1 --filter-platform x86_64-apple-darwin > ../metadata.json
+          python3 ../licenses.py ../metadata.json
+          df -h .
+          cargo build --locked -p zed --bin zed -p cli --bin cli --profile release-fast --features gpui_platform/runtime_shaders
+          df -h .
+      - name: Build and verify the application
+        run: bash package.sh
+      - name: Upload signed bundle, SHA-256 and source
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: Zed-LaTeX-macOS-x86_64
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - name: Cache compiled dependencies for follow-up builds
+        if: always() && steps.compile.outcome != 'skipped' && !cancelled()
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            target
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: intel-v1-${{ env.ZED_COMMIT_SHA }}-${{ github.run_id }}-${{ github.run_attempt }}
