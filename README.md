@@ -10,6 +10,8 @@ Run **Build Zed LaTeX** manually under Actions. The Intel macOS job verifies the
 
 Unpack the artifact and verify it with `shasum -a 256 -c SHA256SUMS`. Extract `Zed-LaTeX-x86_64.zip` into `~/Applications`. This build has no Apple notarization. Review its source and build logs before running it.
 
+The notebook editor keeps the original output data, MIME alternatives, output metadata and Markdown attachments when saving. Standalone notebooks use the containing directory as their kernel working directory.
+
 The separate application uses `~/.config/zed-latex`, `~/Library/Application Support/Zed-LaTeX` and its own instance port. It has no automatic updates. Both editors can see the same Jupyter kernels. Avoid editing the same file concurrently.
 
 ## Source and licenses

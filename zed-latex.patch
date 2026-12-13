@@ -2670,7 +2670,7 @@ index 91c9fc9..6269084 100644
          }
      }
 diff --git a/crates/repl/src/notebook/cell.rs b/crates/repl/src/notebook/cell.rs
-index 97e06a5..5bed54f 100644
+index 97e06a5..f1594ba 100644
 --- a/crates/repl/src/notebook/cell.rs
 +++ b/crates/repl/src/notebook/cell.rs
 @@ -9,7 +9,7 @@ use gpui::{
@@ -2682,7 +2682,90 @@ index 97e06a5..5bed54f 100644
  use nbformat::v4::{CellId, CellMetadata, CellType};
  use settings::Settings as _;
  use ui::{CommonAnimationExt, IconButtonShape, prelude::*};
-@@ -475,7 +475,18 @@ impl MarkdownCell {
+@@ -116,14 +116,16 @@ pub(crate) enum MovementDirection {
+     End,
+ }
+ 
+-fn convert_outputs(
+-    outputs: &Vec<nbformat::v4::Output>,
+-    window: &mut Window,
+-    cx: &mut App,
+-) -> Vec<Output> {
+-    outputs
+-        .iter()
+-        .map(|output| match output {
++/// Rendering selects a single MIME representation. Keep the complete notebook
++/// output for saving, including its original LaTeX, fallbacks and metadata.
++pub(super) struct NotebookOutput {
++    original: nbformat::v4::Output,
++    view: Output,
++}
++
++impl NotebookOutput {
++    fn new(original: nbformat::v4::Output, window: &mut Window, cx: &mut App) -> Self {
++        let view = match &original {
+             nbformat::v4::Output::Stream { text, .. } => Output::Stream {
+                 content: cx.new(|cx| TerminalOutput::from(&text.0, window, cx)),
+             },
+@@ -139,8 +141,9 @@ fn convert_outputs(
+                 traceback: cx
+                     .new(|cx| TerminalOutput::from(&error.traceback.join("\n"), window, cx)),
+             }),
+-        })
+-        .collect()
++        };
++        Self { original, view }
++    }
+ }
+ 
+ impl Cell {
+@@ -188,19 +191,21 @@ impl Cell {
+                 id,
+                 metadata,
+                 source,
+-                ..
++                attachments,
+             } => {
+                 let source = source.concat();
+ 
+                 let entity = cx.new(|cx| {
+-                    MarkdownCell::new(
++                    let mut cell = MarkdownCell::new(
+                         id.clone(),
+                         metadata.clone(),
+                         source,
+                         languages.clone(),
+                         window,
+                         cx,
+-                    )
++                    );
++                    cell.attachments = attachments.clone();
++                    cell
+                 });
+ 
+                 Cell::Markdown(entity)
+@@ -213,7 +218,11 @@ impl Cell {
+                 outputs,
+             } => {
+                 let text = source.concat();
+-                let outputs = convert_outputs(outputs, window, cx);
++                let outputs = outputs
++                    .iter()
++                    .cloned()
++                    .map(|output| NotebookOutput::new(output, window, cx))
++                    .collect();
+ 
+                 Cell::Code(cx.new(|cx| {
+                     CodeCell::new(
+@@ -420,6 +429,7 @@ fn new_cell_buffer(
+ pub struct MarkdownCell {
+     id: CellId,
+     metadata: CellMetadata,
++    attachments: Option<serde_json::Value>,
+     image_cache: Entity<RetainAllImageCache>,
+     source: String,
+     editor: Entity<Editor>,
+@@ -475,7 +485,18 @@ impl MarkdownCell {
              editor
          });
  
@@ -2702,6 +2785,170 @@ index 97e06a5..5bed54f 100644
  
          let editor_subscription =
              cx.subscribe(&editor, move |this, _editor, event, cx| match event {
+@@ -493,6 +514,7 @@ impl MarkdownCell {
+         Self {
+             id,
+             metadata,
++            attachments: None,
+             image_cache: RetainAllImageCache::new(cx),
+             source,
+             editor,
+@@ -530,7 +552,7 @@ impl MarkdownCell {
+             id: self.id.clone(),
+             metadata: self.metadata.clone(),
+             source: source_lines,
+-            attachments: None,
++            attachments: self.attachments.clone(),
+         }
+     }
+ 
+@@ -688,7 +710,7 @@ pub struct CodeCell {
+     execution_count: Option<i32>,
+     source: String,
+     editor: Entity<editor::Editor>,
+-    outputs: Vec<Output>,
++    outputs: Vec<NotebookOutput>,
+     selected: bool,
+     cell_position: Option<CellPosition>,
+     _language_task: Task<()>,
+@@ -706,12 +728,12 @@ pub(super) enum CellSource {
+     /// Backed by an existing notebook cell
+     Existing {
+         execution_count: Option<i32>,
+-        outputs: Vec<Output>,
++        outputs: Vec<NotebookOutput>,
+     },
+ }
+ 
+ impl CellSource {
+-    fn into_outputs(self) -> (Option<i32>, Vec<Output>) {
++    fn into_outputs(self) -> (Option<i32>, Vec<NotebookOutput>) {
+         match self {
+             CellSource::Existing {
+                 execution_count,
+@@ -816,7 +838,11 @@ impl CodeCell {
+         let source = self.current_source(cx);
+         let source_lines: Vec<String> = source.lines().map(|l| format!("{}\n", l)).collect();
+ 
+-        let outputs = self.outputs_to_nbformat(cx);
++        let outputs = self
++            .outputs
++            .iter()
++            .map(|output| output.original.clone())
++            .collect();
+ 
+         nbformat::v4::Cell::Code {
+             id: self.id.clone(),
+@@ -827,13 +853,6 @@ impl CodeCell {
+         }
+     }
+ 
+-    fn outputs_to_nbformat(&self, cx: &App) -> Vec<nbformat::v4::Output> {
+-        self.outputs
+-            .iter()
+-            .filter_map(|output| output.to_nbformat(cx))
+-            .collect()
+-    }
+-
+     pub fn has_outputs(&self) -> bool {
+         !self.outputs.is_empty()
+     }
+@@ -869,11 +888,12 @@ impl CodeCell {
+         window: &mut Window,
+         cx: &mut Context<Self>,
+     ) {
+-        self.outputs.push(Output::ErrorOutput(ErrorView {
++        let output = nbformat::v4::Output::Error(nbformat::v4::ErrorOutput {
+             ename: "Kernel Error".to_string(),
+             evalue: "cell could not be executed".to_string(),
+-            traceback: cx.new(|cx| TerminalOutput::from(error_message, window, cx)),
+-        }));
++            traceback: vec![error_message.to_string()],
++        });
++        self.outputs.push(NotebookOutput::new(output, window, cx));
+         self.execution_start_time = None;
+         self.is_executing = false;
+         cx.notify();
+@@ -902,38 +922,49 @@ impl CodeCell {
+         window: &mut Window,
+         cx: &mut Context<Self>,
+     ) {
+-        match &message.content {
+-            JupyterMessageContent::StreamContent(stream) => {
+-                self.outputs.push(Output::Stream {
+-                    content: cx.new(|cx| TerminalOutput::from(&stream.text, window, cx)),
+-                });
+-            }
+-            JupyterMessageContent::DisplayData(display_data) => {
+-                self.outputs
+-                    .push(Output::new(&display_data.data, None, window, cx));
++        use nbformat::v4 as nb;
++        let output = match &message.content {
++            JupyterMessageContent::StreamContent(stream) => Some(nb::Output::Stream {
++                name: match stream.name {
++                    jupyter_protocol::Stdio::Stdout => "stdout",
++                    jupyter_protocol::Stdio::Stderr => "stderr",
++                }
++                .to_string(),
++                text: nb::MultilineString(stream.text.clone()),
++            }),
++            JupyterMessageContent::DisplayData(display) => {
++                Some(nb::Output::DisplayData(nb::DisplayData {
++                    data: display.data.clone(),
++                    metadata: display.metadata.clone(),
++                }))
+             }
+-            JupyterMessageContent::ExecuteResult(execute_result) => {
+-                self.outputs
+-                    .push(Output::new(&execute_result.data, None, window, cx));
++            JupyterMessageContent::ExecuteResult(result) => {
++                Some(nb::Output::ExecuteResult(nb::ExecuteResult {
++                    execution_count: result.execution_count,
++                    data: result.data.clone(),
++                    metadata: result.metadata.clone(),
++                }))
+             }
+             JupyterMessageContent::ExecuteInput(input) => {
+                 self.execution_count = serde_json::to_value(&input.execution_count)
+                     .ok()
+                     .and_then(|v| v.as_i64())
+                     .map(|v| v as i32);
++                None
+             }
+             JupyterMessageContent::ExecuteReply(_) => {
+                 self.finish_execution();
++                None
+             }
+-            JupyterMessageContent::ErrorOutput(error) => {
+-                self.outputs.push(Output::ErrorOutput(ErrorView {
+-                    ename: error.ename.clone(),
+-                    evalue: error.evalue.clone(),
+-                    traceback: cx
+-                        .new(|cx| TerminalOutput::from(&error.traceback.join("\n"), window, cx)),
+-                }));
+-            }
+-            _ => {}
++            JupyterMessageContent::ErrorOutput(error) => Some(nb::Output::Error(nb::ErrorOutput {
++                ename: error.ename.clone(),
++                evalue: error.evalue.clone(),
++                traceback: error.traceback.clone(),
++            })),
++            _ => None,
++        };
++        if let Some(output) = output {
++            self.outputs.push(NotebookOutput::new(output, window, cx));
+         }
+         cx.notify();
+     }
+@@ -1260,7 +1291,7 @@ impl Render for CodeCell {
+                                                     div.max_h(max_height).overflow_y_scroll()
+                                                 })
+                                                 .children(self.outputs.iter().map(|output| {
+-                                                    div().children(output.content(window, cx))
++                                                    div().children(output.view.content(window, cx))
+                                                 })),
+                                         ),
+                                 ),
 diff --git a/crates/repl/src/notebook/notebook_ui.rs b/crates/repl/src/notebook/notebook_ui.rs
 index 57a433a..ef2a749 100644
 --- a/crates/repl/src/notebook/notebook_ui.rs
@@ -2725,7 +2972,7 @@ index 57a433a..ef2a749 100644
          let fs = self.project.read(cx).fs().clone();
          let view = cx.entity();
 diff --git a/crates/repl/src/outputs.rs b/crates/repl/src/outputs.rs
-index ed6f312..77ed5b6 100644
+index ed6f312..0686258 100644
 --- a/crates/repl/src/outputs.rs
 +++ b/crates/repl/src/outputs.rs
 @@ -42,6 +42,7 @@ use ui::{CommonAnimationExt, CopyButton, IconButton, Tooltip, prelude::*};
@@ -2745,7 +2992,55 @@ index ed6f312..77ed5b6 100644
          MediaType::Plain(_) => 1,
          // All other media types are not supported in Zed at this time
          _ => 0,
-@@ -406,6 +407,13 @@ impl Output {
+@@ -138,47 +139,6 @@ pub enum Output {
+     ClearOutputWaitMarker,
+ }
+ 
+-impl Output {
+-    pub fn to_nbformat(&self, cx: &App) -> Option<nbformat::v4::Output> {
+-        match self {
+-            Output::Stream { content } => {
+-                let text = content.read(cx).full_text(cx);
+-                Some(nbformat::v4::Output::Stream {
+-                    name: "stdout".to_string(),
+-                    text: nbformat::v4::MultilineString(text),
+-                })
+-            }
+-            Output::Plain { content, .. } => {
+-                let text = content.read(cx).full_text(cx);
+-                let mut data = jupyter_protocol::media::Media::default();
+-                data.content.push(jupyter_protocol::MediaType::Plain(text));
+-                Some(nbformat::v4::Output::DisplayData(
+-                    nbformat::v4::DisplayData {
+-                        data,
+-                        metadata: serde_json::Map::new(),
+-                    },
+-                ))
+-            }
+-            Output::ErrorOutput(error_view) => {
+-                let traceback_text = error_view.traceback.read(cx).full_text(cx);
+-                let traceback_lines: Vec<String> =
+-                    traceback_text.lines().map(|s| s.to_string()).collect();
+-                Some(nbformat::v4::Output::Error(nbformat::v4::ErrorOutput {
+-                    ename: error_view.ename.clone(),
+-                    evalue: error_view.evalue.clone(),
+-                    traceback: traceback_lines,
+-                }))
+-            }
+-            Output::Image { .. }
+-            | Output::Markdown { .. }
+-            | Output::Table { .. }
+-            | Output::Json { .. } => None,
+-            Output::Message(_) => None,
+-            Output::ClearOutputWaitMarker => None,
+-        }
+-    }
+-}
+-
+ impl Output {
+     fn render_output_controls<V: OutputContent + 'static>(
+         v: Entity<V>,
+@@ -406,6 +366,13 @@ impl Output {
                  content: cx.new(|cx| TerminalOutput::from(text, window, cx)),
                  display_id,
              },
@@ -2759,7 +3054,7 @@ index ed6f312..77ed5b6 100644
              Some(MediaType::Markdown(text)) => {
                  let content = cx.new(|cx| MarkdownView::from(text.clone(), cx));
                  Output::Markdown {
-@@ -859,6 +867,7 @@ mod tests {
+@@ -859,6 +826,7 @@ mod tests {
          let png = MediaType::Png(String::new());
          let jpeg = MediaType::Jpeg(String::new());
          let markdown = MediaType::Markdown(String::new());
@@ -2767,7 +3062,7 @@ index ed6f312..77ed5b6 100644
          let plain = MediaType::Plain(String::new());
  
          assert_eq!(rank_mime_type(&data_table), 7);
-@@ -867,6 +876,7 @@ mod tests {
+@@ -867,6 +835,7 @@ mod tests {
          assert_eq!(rank_mime_type(&png), 4);
          assert_eq!(rank_mime_type(&jpeg), 3);
          assert_eq!(rank_mime_type(&markdown), 2);
@@ -2775,7 +3070,7 @@ index ed6f312..77ed5b6 100644
          assert_eq!(rank_mime_type(&plain), 1);
  
          assert!(rank_mime_type(&data_table) > rank_mime_type(&html));
-@@ -880,10 +890,7 @@ mod tests {
+@@ -880,10 +849,7 @@ mod tests {
      #[test]
      fn test_rank_mime_type_unsupported_returns_zero() {
          let svg = MediaType::Svg(String::new());
