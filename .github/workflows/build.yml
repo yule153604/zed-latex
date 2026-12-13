@@ -105,13 +105,44 @@ jobs:
       - name: Build and verify the application
         run: bash package.sh
       - name: Upload signed bundle, SHA-256 and source
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        id: upload
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Zed-LaTeX-macOS-x86_64
           path: dist/
           compression-level: 0
           if-no-files-found: error
           retention-days: 3
+          overwrite: true
+      - name: Back off after upload error
+        if: steps.upload.outcome == 'failure'
+        run: sleep 20
+      - name: Retry artifact upload (attempt 2)
+        if: steps.upload.outcome == 'failure'
+        id: retry
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Zed-LaTeX-macOS-x86_64
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+      - name: Back off after upload error
+        if: steps.retry.outcome == 'failure'
+        run: sleep 60
+      - name: Retry artifact upload (attempt 3)
+        if: steps.retry.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Zed-LaTeX-macOS-x86_64
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
       - name: Cache compiled dependencies for follow-up builds
         if: steps.compile.outcome == 'success' && success()
         continue-on-error: true
