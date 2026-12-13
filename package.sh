@@ -5,7 +5,7 @@ app="Zed LaTeX.app"
 resources="$app/Contents/Resources"
 bin="$app/Contents/MacOS"
 mkdir -p "$resources" "$bin" dist
-cp "$CARGO_TARGET_DIR"/release-fast/{zed,cli} "$bin/"
+cp "$CARGO_TARGET_DIR"/release-fast/{zed-latex,cli} "$bin/"
 cp src/assets/licenses.md "$resources/"
 mkdir Zed.iconset
 for size in 16 32 128 256 512; do
@@ -18,7 +18,7 @@ import os, plistlib, sys
 from pathlib import Path
 info = dict(
     CFBundleName="Zed LaTeX", CFBundleDisplayName="Zed LaTeX",
-    CFBundleExecutable="zed", CFBundleIdentifier="dev.zed.Zed-Latex",
+    CFBundleExecutable="zed-latex", CFBundleIdentifier="dev.zed.Zed-Latex",
     CFBundleIconFile="Zed.icns", CFBundlePackageType="APPL",
     CFBundleShortVersionString="1.32.0", CFBundleVersion="1.32." + os.environ.get("GITHUB_RUN_NUMBER","0"),
     CFBundleDevelopmentRegion="English", CFBundleInfoDictionaryVersion="6.0",
@@ -33,12 +33,12 @@ info.update(plistlib.loads(b'<plist version="1.0"><dict>' + permissions + b'</di
 Path(sys.argv[1]).write_bytes(plistlib.dumps(info))
 PY
 plutil -lint "$app/Contents/Info.plist"
-lipo "$bin/zed" -verify_arch x86_64
+lipo "$bin/zed-latex" -verify_arch x86_64
 codesign --force --sign - "$bin/cli"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 "$bin/cli" --version
-otool -L "$bin/zed"
+otool -L "$bin/zed-latex"
 ditto -c -k --keepParent "$app" dist/Zed-LaTeX-x86_64.zip
 cp zed.tar.gz dist/zed-1.32.0-source.tar.gz
 cp zed-latex.patch LICENSE README.md licenses.py package.sh .github/workflows/build.yml dist/

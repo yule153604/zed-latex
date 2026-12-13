@@ -28,6 +28,7 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Prepare pinned source and Rust
         run: |
           set -eu
@@ -46,6 +47,25 @@ jobs:
           tar xzf zed.tar.gz --strip-components 1 -C src
           git apply --directory=src --check zed-latex.patch
           git apply --directory=src zed-latex.patch
+          # Reapplying an identical patch must not give unchanged Rust sources
+          # a fresh timestamp and force Cargo to recompile all dependants.
+          python3 - <<'PYTHON'
+          import os, re, subprocess
+          from pathlib import Path
+          for block in Path("zed-latex.patch").read_text().split("diff --git ")[1:]:
+              path = Path("src") / block.splitlines()[0].split(" b/", 1)[1]
+              if path.suffix != ".rs":
+                  continue
+              header = block.split("\n@@", 1)[0]
+              index = re.search(r"^index [0-9a-f]+\.\.([0-9a-f]+)", header, re.M)
+              if not index:
+                  continue
+              actual = subprocess.check_output(["git", "hash-object", path], text=True)
+              if actual.startswith(index[1]):
+                  timestamp = subprocess.check_output(["git", "log", "-1", "--format=%ct", "-S" + index[0], "--", "zed-latex.patch"], text=True)
+                  if timestamp.strip():
+                      os.utime(path, (int(timestamp), int(timestamp)))
+          PYTHON
       - name: Test Jupyter math delimiters
         run: |
           rustc --edition 2024 --test src/crates/repl/src/outputs/latex.rs -o "$RUNNER_TEMP/test-latex"
@@ -70,8 +90,17 @@ jobs:
           ulimit -n 16384 || true
           cargo metadata --locked --format-version 1 --filter-platform x86_64-apple-darwin > ../metadata.json
           python3 ../licenses.py ../metadata.json
+          python3 - <<'PYTHON'
+          import json, re
+          from pathlib import Path
+          packages = json.loads(Path("../metadata.json").read_text())["packages"]
+          editor = next(p for p in packages if p["name"] == "zed")
+          name = re.search(r'pub const APP_NAME: &str = "([^"]+)"', Path("crates/paths/src/paths.rs").read_text())[1]
+          assert name.lower() == editor["default_run"] == "zed-latex"
+          assert any(t["name"] == "zed-latex" and "bin" in t["kind"] for t in editor["targets"])
+          PYTHON
           df -h .
-          cargo build --locked -p zed --bin zed -p cli --bin cli --profile release-fast --features gpui_platform/runtime_shaders
+          cargo build --locked -p zed --bin zed-latex -p cli --bin cli --profile release-fast --features gpui_platform/runtime_shaders
           df -h .
       - name: Build and verify the application
         run: bash package.sh
@@ -84,7 +113,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
       - name: Cache compiled dependencies for follow-up builds
-        if: always() && steps.compile.outcome != 'skipped' && !cancelled()
+        if: steps.compile.outcome == 'success' && success()
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
