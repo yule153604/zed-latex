@@ -46,6 +46,10 @@ jobs:
           tar xzf zed.tar.gz --strip-components 1 -C src
           git apply --directory=src --check zed-latex.patch
           git apply --directory=src zed-latex.patch
+      - name: Test Jupyter math delimiters
+        run: |
+          rustc --edition 2024 --test src/crates/repl/src/outputs/latex.rs -o "$RUNNER_TEMP/test-latex"
+          "$RUNNER_TEMP/test-latex"
       - name: Restore previous compilation
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
