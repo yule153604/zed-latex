@@ -2702,6 +2702,28 @@ index 97e06a5..5bed54f 100644
  
          let editor_subscription =
              cx.subscribe(&editor, move |this, _editor, event, cx| match event {
+diff --git a/crates/repl/src/notebook/notebook_ui.rs b/crates/repl/src/notebook/notebook_ui.rs
+index 57a433a..ef2a749 100644
+--- a/crates/repl/src/notebook/notebook_ui.rs
++++ b/crates/repl/src/notebook/notebook_ui.rs
+@@ -431,7 +431,16 @@ impl NotebookEditor {
+             .project
+             .read(cx)
+             .worktree_for_id(self.worktree_id, cx)
+-            .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
++            .and_then(|worktree| {
++                let worktree = worktree.read(cx);
++                let root = worktree.abs_path();
++                // A notebook opened directly is itself the root of its worktree.
++                if worktree.is_single_file() {
++                    root.parent().map(|path| path.to_path_buf())
++                } else {
++                    Some(root.to_path_buf())
++                }
++            })
+             .unwrap_or_else(std::env::temp_dir);
+         let fs = self.project.read(cx).fs().clone();
+         let view = cx.entity();
 diff --git a/crates/repl/src/outputs.rs b/crates/repl/src/outputs.rs
 index ed6f312..77ed5b6 100644
 --- a/crates/repl/src/outputs.rs
@@ -2766,19 +2788,23 @@ index ed6f312..77ed5b6 100644
      async fn init_test(
 diff --git a/crates/repl/src/outputs/latex.rs b/crates/repl/src/outputs/latex.rs
 new file mode 100644
-index 0000000..5ca84c4
+index 0000000..3884efe
 --- /dev/null
 +++ b/crates/repl/src/outputs/latex.rs
-@@ -0,0 +1,35 @@
-+/// Jupyter may emit raw math, IPython's dollar delimiters, or MathJax delimiters.
+@@ -0,0 +1,47 @@
++/// A text/latex output gets its own block. Inline slots can clip tall IPython
++/// formulas, such as integrals with limits. Markdown cells keep inline math.
 +pub(crate) fn latex_as_markdown(text: &str) -> String {
 +    let text = text.trim();
-+    if text.starts_with('$') && text.ends_with('$') {
++    if text.starts_with("$$") && text.ends_with("$$") {
 +        return text.to_owned();
 +    }
-+    for (open, close, delimiter) in [(r"\[", r"\]", "$$"), (r"\(", r"\)", "$")] {
++    for (open, close) in [("$", "$"), (r"\[", r"\]"), (r"\(", r"\)")] {
 +        if let Some(body) = text.strip_prefix(open).and_then(|s| s.strip_suffix(close)) {
-+            return format!("{delimiter}{}{delimiter}", body.trim());
++            if open == "$" && body.contains('$') {
++                return text.to_owned();
++            }
++            return format!("{0}{1}{0}", "$$", body.trim());
 +        }
 +    }
 +    format!("{0}{text}{0}", "$$")
@@ -2794,14 +2820,22 @@ index 0000000..5ca84c4
 +    }
 +
 +    #[test]
-+    fn ipython_wrappers_are_preserved() {
-+        assert_eq!(latex_as_markdown(r"$\displaystyle x$"), r"$\displaystyle x$");
++    fn ipython_outputs_get_the_full_display_height() {
++        assert_eq!(
++            latex_as_markdown(r"$\displaystyle \int_0^1 x\,dx$"),
++            r"$$\displaystyle \int_0^1 x\,dx$$"
++        );
 +        assert_eq!(latex_as_markdown(" $$x_1$$ "), "$$x_1$$");
 +    }
 +
 +    #[test]
++    fn preserve_mixed_output() {
++        assert_eq!(latex_as_markdown("$x$ and $y$"), "$x$ and $y$");
++    }
++
++    #[test]
 +    fn mathjax_wrappers_are_converted() {
-+        assert_eq!(latex_as_markdown(r"\( x^2 \)"), "$x^2$");
++        assert_eq!(latex_as_markdown(r"\( x^2 \)"), "$$x^2$$");
 +        assert_eq!(latex_as_markdown(r"\[ x^2 \]"), "$$x^2$$");
 +    }
 +}
